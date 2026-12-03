@@ -64,6 +64,10 @@ from .._stream import (
     report_model_stream_progress,
     report_model_stream_start,
 )
+from ._anthropic_max_tokens import (
+    anthropic_default_max_tokens,
+    anthropic_max_tokens_for_config,
+)
 from .util import (
     forced_tool_choice_degraded_metadata,
     is_claude_4_0_model,
@@ -470,12 +474,16 @@ class BedrockAPI(ModelAPI):
 
         Converse sends nothing until generation finishes, and a full
         131,072-token Ergo response (see `max_tokens`) took about 300s in
-        testing, well past botocore's 60s default. Resolved per request, like
-        `max_tokens`, so a family registered after construction gets both
-        defaults.
+        testing, well past botocore's 60s default. Claude writes about 90
+        tokens per second, so its default max_tokens (see
+        `max_tokens_for_config`) also outlasts 60s; AWS recommends at least
+        3,600s for Claude. Resolved per request, like `max_tokens`, so a family
+        registered after construction gets both defaults.
         """
         if self.read_timeout is not None:
             return self.read_timeout
+        if self.is_claude():
+            return 3600
         return 900 if self.is_ergo() else 60
 
     @override
@@ -487,13 +495,16 @@ class BedrockAPI(ModelAPI):
         if self.is_ergo():
             return None
 
+        if self.is_claude():
+            return anthropic_default_max_tokens(self.model_family())
+
         if any(
             name in family
             for name in ("llama3-70", "llama3-8", "llama-3-70", "llama-3-8")
         ):
             return 2048
 
-        if any(name in family for name in ("llama3", "llama-3", "claude3", "claude-3")):
+        if any(name in family for name in ("llama3", "llama-3")):
             return 4096
 
         elif "mistral-large" in family:
@@ -502,6 +513,32 @@ class BedrockAPI(ModelAPI):
         # Other models will just the default
         else:
             return DEFAULT_MAX_TOKENS
+
+    @override
+    def max_tokens_for_config(self, config: GenerateConfig) -> int | None:
+        """Claude gets the anthropic provider's defaults, sized for its thinking.
+
+        The thinking inputs mirror the request `_claude_reasoning_config`
+        builds: adaptive effort, or a `budget_tokens` budget that 4.7+
+        promotes to adaptive thinking at high effort.
+        """
+        if not self.is_claude():
+            return None
+        thinking_effort: str | None = None
+        thinking_tokens: int | None = None
+        if self.is_using_thinking(config):
+            thinking_effort = self.effort_from_reasoning_effort(config)
+            if thinking_effort is None and config.reasoning_tokens is not None:
+                if self.is_claude_4_7_or_later():
+                    thinking_effort = "high"
+                else:
+                    thinking_tokens = config.reasoning_tokens
+        return anthropic_max_tokens_for_config(
+            self.model_family(),
+            thinking_effort=thinking_effort,
+            thinking_tokens=thinking_tokens,
+            effort=config.effort,
+        )
 
     # Bedrock returns AWS-specific error codes; the throttling-family codes
     # are documented as the 429 equivalent and indicate true capacity

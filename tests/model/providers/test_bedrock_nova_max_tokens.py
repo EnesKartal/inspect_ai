@@ -343,6 +343,7 @@ async def test_nova_generate_request(
         ("us.amazon.ergo-1.0", {}, None, None, 900),
         ("global.amazon.ergo-1.0", {"read_timeout": 30}, 4096, 4096, 30),
         ("amazon.nova-pro-v1:0", {}, None, 2048, 60),
+        ("us.anthropic.claude-sonnet-4-6", {}, None, 32_000, 3600),
         # opaque profile ids identified as Ergo after the model is created
         ("custom-ergo-profile", {}, None, None, 900),
         ("custom-ergo-canonical", {}, None, None, 900),
@@ -415,3 +416,64 @@ def test_explicit_null_read_timeout_is_rejected() -> None:
         BedrockAPI(
             model_name="global.amazon.ergo-1.0", base_url=None, read_timeout=None
         )
+
+
+@pytest.mark.parametrize(
+    "model_name,config,expected",
+    [
+        # no reasoning: the anthropic provider's 32k base, or 4k for Claude 3/3.5
+        ("us.anthropic.claude-sonnet-4-6", GenerateConfig(), 32_000),
+        ("anthropic.claude-3-5-sonnet-20241022-v2:0", GenerateConfig(), 4096),
+        ("anthropic.claude-3-haiku-20240307-v1:0", GenerateConfig(), 4096),
+        # adaptive thinking adds an allowance for the effort, capped per model
+        (
+            "us.anthropic.claude-sonnet-4-6",
+            GenerateConfig(reasoning_effort="high"),
+            48_000,
+        ),
+        (
+            "us.anthropic.claude-sonnet-4-6",
+            GenerateConfig(reasoning_effort="max"),
+            64_000,
+        ),
+        (
+            "global.anthropic.claude-opus-5-5",
+            GenerateConfig(reasoning_effort="max"),
+            64_000,
+        ),
+        # budget thinking adds the budget
+        (
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            GenerateConfig(reasoning_tokens=4096),
+            36_096,
+        ),
+        (
+            "anthropic.claude-opus-4-1-20250805-v1:0",
+            GenerateConfig(reasoning_tokens=8000),
+            32_000,
+        ),
+        # 4.7+ promotes reasoning_tokens to adaptive thinking at high effort
+        (
+            "us.anthropic.claude-opus-4-7",
+            GenerateConfig(reasoning_tokens=2048),
+            48_000,
+        ),
+        # other models keep the provider-wide default
+        ("amazon.nova-pro-v1:0", GenerateConfig(reasoning_effort="high"), 2048),
+    ],
+)
+def test_claude_default_max_tokens_match_anthropic_provider(
+    model_name: str, config: GenerateConfig, expected: int
+) -> None:
+    """Claude on Bedrock gets the anthropic provider's default max_tokens.
+
+    At 2048, Claude with adaptive thinking spent the budget on reasoning and
+    returned an empty answer.
+    """
+    api = BedrockAPI.__new__(BedrockAPI)
+    api.model_name = model_name
+    # resolved the way Model.generate() resolves an unset max_tokens
+    resolved = api.max_tokens_for_config(config)
+    if resolved is None:
+        resolved = api.max_tokens()
+    assert resolved == expected
