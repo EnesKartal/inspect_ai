@@ -71,6 +71,7 @@ from ._anthropic_max_tokens import (
 from .util import (
     forced_tool_choice_degraded_metadata,
     is_claude_4_0_model,
+    is_claude_5_model,
     is_claude_fable_5_1_model,
     is_claude_opus_5_5_model,
     is_forced_tool_choice,
@@ -518,8 +519,8 @@ class BedrockAPI(ModelAPI):
 
         Thinking spends the output budget before the answer, so the 2048
         fallback cut such requests off with nothing to show. Claude thinks
-        when the request asks for it, and on 4.7 and later without being
-        asked. Other Claude requests keep the fallback: Bedrock deducts
+        when the request asks for it, and Claude 5 also without being asked
+        (4.7 and 4.8 don't). Other Claude requests keep the fallback: Bedrock deducts
         `max_tokens` from the token quota when a request starts, so a larger
         default would cut throughput for short answers.
 
@@ -534,11 +535,13 @@ class BedrockAPI(ModelAPI):
         thinking_effort: str | None = None
         thinking_tokens: int | None = None
         effort: str | None = sent_effort
-        if thinking.get("type") == "adaptive":
+        if thinking.get("type") == "adaptive" or (
+            not thinking and is_claude_5_model(self.model_family())
+        ):
             thinking_effort, effort = sent_effort, None
         elif thinking.get("type") == "enabled":
             thinking_tokens = thinking.get("budget_tokens")
-        elif not self.is_claude_4_7_or_later() and effort not in ("xhigh", "max"):
+        elif effort not in ("xhigh", "max"):
             return None
         return anthropic_max_tokens_for_config(
             self.model_family(),

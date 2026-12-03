@@ -426,9 +426,12 @@ def test_explicit_null_read_timeout_is_rejected() -> None:
         ("us.anthropic.claude-sonnet-4-6", GenerateConfig(effort="low"), 2048),
         # xhigh needs 4.7, so 4.6 sends high and keeps the fallback
         ("us.anthropic.claude-sonnet-4-6", GenerateConfig(effort="xhigh"), 2048),
-        # 4.7+ thinks without being asked
+        # Claude 5 thinks without being asked, at the effort sent
         ("global.anthropic.claude-opus-5-5", GenerateConfig(), 32_000),
-        ("us.anthropic.claude-opus-4-7", GenerateConfig(effort="high"), 32_000),
+        ("global.anthropic.claude-opus-5-5", GenerateConfig(effort="high"), 48_000),
+        # 4.7 and 4.8 don't think unless asked
+        ("us.anthropic.claude-opus-4-7", GenerateConfig(effort="high"), 2048),
+        ("global.anthropic.claude-opus-4-8", GenerateConfig(), 2048),
         ("anthropic.claude-3-5-sonnet-20241022-v2:0", GenerateConfig(), 4096),
         ("anthropic.claude-3-haiku-20240307-v1:0", GenerateConfig(), 4096),
         # adaptive thinking: the anthropic provider's 32k base plus an
@@ -456,6 +459,7 @@ def test_explicit_null_read_timeout_is_rejected() -> None:
         ),
         # effort without thinking: the migration-guide floor for xhigh/max
         ("us.anthropic.claude-opus-4-7", GenerateConfig(effort="max"), 64_000),
+        ("us.anthropic.claude-sonnet-4-6", GenerateConfig(effort="max"), 64_000),
         # budget thinking adds the budget
         (
             "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
