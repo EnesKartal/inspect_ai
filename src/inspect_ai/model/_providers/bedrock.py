@@ -469,22 +469,23 @@ class BedrockAPI(ModelAPI):
     def connection_key(self) -> str:
         return self.model_name
 
-    def resolved_read_timeout(self) -> int:
+    def resolved_read_timeout(self, config: GenerateConfig) -> int:
         """Read timeout for the Bedrock client.
 
-        Converse sends nothing until generation finishes, and a full
-        131,072-token Ergo response (see `max_tokens`) took about 300s in
-        testing, well past botocore's 60s default. Claude writes about 90
-        tokens per second, so a thinking request (see `max_tokens_for_config`)
-        or a few thousand output tokens also outlasts 60s; AWS recommends at
-        least 3,600s for Claude. Resolved per request, like `max_tokens`, so a family
-        registered after construction gets both defaults.
+        Converse sends nothing until generation finishes. A full 131,072-token
+        Ergo response (see `max_tokens`) took about 300s in testing. Claude
+        writes about 90 tokens per second, so more than about 4,096 output
+        tokens outlasts botocore's 60s default; AWS recommends 3,600s for
+        Claude. Resolved per request, like `max_tokens`, so it follows the
+        request's size and a family registered after construction.
         """
         if self.read_timeout is not None:
             return self.read_timeout
-        if self.is_claude():
+        if self.is_ergo():
+            return 900
+        if self.is_claude() and (config.max_tokens or 0) > 4096:
             return 3600
-        return 900 if self.is_ergo() else 60
+        return 60
 
     @override
     def max_tokens(self) -> int | None:
@@ -516,39 +517,35 @@ class BedrockAPI(ModelAPI):
         """Size Claude requests that think the way the anthropic provider does.
 
         Thinking spends the output budget before the answer, so the 2048
-        fallback cut such requests off with nothing to show. Other Claude
-        requests keep the fallback: Bedrock deducts `max_tokens` from the
-        token quota when a request starts, so a larger default would cut
-        throughput for short answers.
+        fallback cut such requests off with nothing to show. Claude thinks
+        when the request asks for it, and on 4.7 and later without being
+        asked. Other Claude requests keep the fallback: Bedrock deducts
+        `max_tokens` from the token quota when a request starts, so a larger
+        default would cut throughput for short answers.
 
-        The thinking inputs mirror the request `_claude_reasoning_config`
-        builds: adaptive effort, or a `budget_tokens` budget that 4.7+
-        promotes to adaptive thinking at high effort.
+        Sizes are read from the request `_claude_reasoning_config` builds, so
+        they follow the thinking and effort actually sent.
         """
         if not self.is_claude():
             return None
+        fields = self._claude_reasoning_config(config)
+        thinking = fields.get("thinking", {})
+        sent_effort = fields.get("output_config", {}).get("effort")
         thinking_effort: str | None = None
         thinking_tokens: int | None = None
-        if self.is_using_thinking(config):
-            thinking_effort = self.effort_from_reasoning_effort(config)
-            if thinking_effort is None and config.reasoning_tokens is not None:
-                if self.is_claude_4_7_or_later():
-                    thinking_effort = "high"
-                else:
-                    thinking_tokens = config.reasoning_tokens
-        if (
-            thinking_effort is None
-            and thinking_tokens is None
-            and config.effort is None
-        ):
+        effort: str | None = sent_effort
+        if thinking.get("type") == "adaptive":
+            thinking_effort, effort = sent_effort, None
+        elif thinking.get("type") == "enabled":
+            thinking_tokens = thinking.get("budget_tokens")
+        elif not self.is_claude_4_7_or_later() and effort not in ("xhigh", "max"):
             return None
         return anthropic_max_tokens_for_config(
             self.model_family(),
             base=anthropic_default_max_tokens(self.model_family()),
             thinking_effort=thinking_effort,
             thinking_tokens=thinking_tokens,
-            # an adaptive thinking effort replaces `effort` in the request
-            effort=None if thinking_effort is not None else config.effort,
+            effort=effort,
         )
 
     # Bedrock returns AWS-specific error codes; the throttling-family codes
@@ -830,7 +827,7 @@ class BedrockAPI(ModelAPI):
                 service_name="bedrock-runtime",
                 endpoint_url=self.base_url,
                 config=header_recording_config(
-                    read_timeout=self.resolved_read_timeout(),
+                    read_timeout=self.resolved_read_timeout(config),
                     connect_timeout=self.connect_timeout,
                     retries=dict(mode="adaptive"),
                     user_agent_extra=self._http_hooks.user_agent_extra(request_id),
