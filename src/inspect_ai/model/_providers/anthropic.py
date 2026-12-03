@@ -1661,6 +1661,7 @@ class AnthropicAPI(ModelAPI):
                 thinking_tokens = self.bridged_reasoning_tokens(config)
         return anthropic_max_tokens_for_config(
             self.model_family(),
+            base=cast(int, self.max_tokens()),
             thinking_effort=thinking_effort,
             thinking_tokens=thinking_tokens,
             effort=config.effort,

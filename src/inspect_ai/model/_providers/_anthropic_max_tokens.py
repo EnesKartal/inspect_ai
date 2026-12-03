@@ -57,6 +57,7 @@ def anthropic_default_max_tokens(model_family: str) -> int:
 def anthropic_max_tokens_for_config(
     model_family: str,
     *,
+    base: int,
     thinking_effort: str | None,
     thinking_tokens: int | None,
     effort: str | None,
@@ -65,11 +66,13 @@ def anthropic_max_tokens_for_config(
 
     Args:
         model_family: Claude model name (any provider's id form).
+        base: max_tokens before the reasoning allowance (see
+            `anthropic_default_max_tokens`).
         thinking_effort: Adaptive thinking effort sent with the request, if any.
         thinking_tokens: `budget_tokens` for extended thinking, if any.
         effort: The request's `effort` setting, if any.
     """
-    max_tokens = anthropic_default_max_tokens(model_family)
+    max_tokens = base
     if thinking_effort is not None:
         # xhigh/max sized to reach the migration-guide floor of 64k
         # on top of the 32k base for thinking models.

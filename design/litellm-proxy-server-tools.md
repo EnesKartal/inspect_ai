@@ -173,10 +173,11 @@ Stop after the spike and review the results with the user before building.
   for OpenAI, `internal_tools=False`) and the fix (`web_search("tavily")` or a
   supported deployment).
 - **SDK-free native helpers:** new `_anthropic_web_search.py` (SDK types only
-  under `TYPE_CHECKING`). Move in `_supports_web_search`, `_is_claude_5`,
-  `_web_search_tool_params` (plain dicts), `_cleared_result_block_param`, and a
-  family-level `is_claude_frontier_family()`. `anthropic.py` re-imports them
-  under the same names. Parity test; no native behavior change.
+  under `TYPE_CHECKING`). Move in `_supports_web_search`,
+  `_web_search_tool_params` (plain dicts) and `_cleared_result_block_param`;
+  the Claude version checks (`is_claude_5_model`, `is_claude_frontier_model`)
+  already live in `util`. `anthropic.py` re-imports them under the same names.
+  Parity test; no native behavior change.
 
 **Response mapping** (new `_litellm_proxy_server_tools.py`; hooked in
 `chat_choices_from_completion`):
