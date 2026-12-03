@@ -137,6 +137,71 @@ def normalize_stream_arg(value: Any, arg_name: str = "stream") -> bool | None:
     )
 
 
+def is_claude_3_model(model_name: str) -> bool:
+    """Claude 3 (Opus, Sonnet or Haiku), not 3.5 or 3.7."""
+    return re.search(r"claude-3-[a-zA-Z]", model_name) is not None
+
+
+def is_claude_3_5_model(model_name: str) -> bool:
+    return "claude-3-5-" in model_name
+
+
+def is_claude_3_7_model(model_name: str) -> bool:
+    return "claude-3-7-" in model_name
+
+
+def is_claude_4_model(model_name: str) -> bool:
+    """Any Claude 4 release (4.0, 4.1, 4.5, ...)."""
+    return re.search(r"claude-[a-zA-Z]+-4", model_name) is not None
+
+
+def is_claude_4_x_model(model_name: str, x: int) -> bool:
+    """Claude 4.x for minor version `x` (e.g. claude-sonnet-4-6 for x=6)."""
+    return re.search(r"claude-[a-zA-Z]+-4-" + str(x), model_name) is not None
+
+
+def is_claude_5_model(model_name: str) -> bool:
+    """Check if a model name is a Claude 5 model.
+
+    Claude 5 model names carry no tier word (e.g. claude-fable-5,
+    claude-mythos-5); match any claude-<name>-5. This deliberately also matches
+    point-release, tier-named, and new-codename variants (claude-fable-5-1,
+    claude-opus-5, claude-saga-5) so they are treated as known Claude 5 models
+    without requiring a package update. Existing names with a digit before the
+    trailing -5 (claude-haiku-4-5, claude-3-5-*) do not match.
+    """
+    return re.search(r"claude-[a-zA-Z]+-5", model_name) is not None
+
+
+def is_claude_latest_model(model_name: str) -> bool:
+    """A Claude release newer than the versions Inspect knows about.
+
+    A future 4.x minor version, or a major version after Claude 5. New models
+    are assumed to have the capabilities of Claude 4.6, so they work without
+    an Inspect update.
+    """
+    if is_claude_4_model(model_name):
+        return not (
+            is_claude_4_0_model(model_name)
+            or any(is_claude_4_x_model(model_name, x) for x in (1, 5, 6, 7, 8))
+        )
+    return not (
+        is_claude_3_model(model_name)
+        or is_claude_3_5_model(model_name)
+        or is_claude_3_7_model(model_name)
+        or is_claude_5_model(model_name)
+    )
+
+
+def is_claude_frontier_model(model_name: str) -> bool:
+    """Claude 4.6 or later, where many current features begin."""
+    return (
+        any(is_claude_4_x_model(model_name, x) for x in (6, 7, 8))
+        or is_claude_5_model(model_name)
+        or is_claude_latest_model(model_name)
+    )
+
+
 # the -4-0 alias, dated IDs (-4-20250514, -4@20250514), and the undated base
 # names in the model database (claude-sonnet-4), but not a minor (-4-5, -4.5)
 # or another suffix (-4-latest)

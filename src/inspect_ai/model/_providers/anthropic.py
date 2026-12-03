@@ -228,19 +228,26 @@ from .._stream import (
 )
 from ._anthropic_batch import AnthropicBatcher
 from ._anthropic_max_tokens import (
-    ANTHROPIC_HIGH_EFFORT_MAX_TOKENS,
-    ANTHROPIC_MAX_TOKENS,
-    anthropic_effort_max_tokens,
+    anthropic_default_max_tokens,
+    anthropic_max_tokens_for_config,
 )
 from ._first_party import FRONTIER_MODELS
 from .util import (
     check_azure_deployment_mismatch,
     environment_prerequisite_error,
     forced_tool_choice_degraded_metadata,
+    is_claude_3_5_model,
+    is_claude_3_7_model,
+    is_claude_3_model,
     is_claude_4_0_model,
+    is_claude_4_model,
+    is_claude_4_x_model,
+    is_claude_5_model,
     is_claude_fable_5_1_model,
     is_claude_fable_5_2_model,
+    is_claude_frontier_model,
     is_claude_haiku_5_5_model,
+    is_claude_latest_model,
     is_claude_opus_5_5_model,
     is_claude_sonnet_5_5_model,
     is_forced_tool_choice,
@@ -1640,56 +1647,24 @@ class AnthropicAPI(ModelAPI):
     def max_tokens(self) -> int | None:
         # Anthropic requires you to explicitly specify max_tokens (most others
         # set it to the maximum allowable output tokens for the model).
-        # Claude 4 models currently have maxes of 32k (Opus 4 and 4.1) or
-        # 64k (Sonnet 4 and 4.5 and Haiku 4.5). Claude 3.0 maxes at 4k and
-        # Claude 3.5 at 8k (3.7 Sonnet can go all the way to 128k since we
-        # automatically include the header that enables that features).
-        # Therefore, we use 4k as the default for Claude 3 and 3.5 and
-        # 32,000 as the default for everything else.
-        if self.is_claude_3() or self.is_claude_3_5():
-            return 4096
-        else:
-            return ANTHROPIC_MAX_TOKENS
+        return anthropic_default_max_tokens(self.model_family())
 
     @override
     def max_tokens_for_config(self, config: GenerateConfig) -> int | None:
-        max_tokens = cast(int, self.max_tokens())
+        thinking_effort: str | None = None
+        thinking_tokens: int | None = None
         if self.is_thinking_model():
-            reasoning_effort = self.effort_from_reasoning_effort(config)
-            if reasoning_effort is not None:
-                # xhigh/max sized to reach the migration-guide floor of 64k
-                # on top of the 32k base for thinking models.
-                max_tokens = max_tokens + anthropic_effort_max_tokens(reasoning_effort)
-            else:
+            thinking_effort = self.effort_from_reasoning_effort(config)
+            if thinking_effort is None:
                 # pre-4.6 path: size for explicit reasoning_tokens, or for
                 # the bridged effort->tokens translation when only effort is set.
-                bridged = self.bridged_reasoning_tokens(config)
-                if bridged is not None:
-                    max_tokens = max_tokens + bridged
-
-        # migration-guide floor: xhigh/max effort wants ≥64k max_tokens
-        # (model caps below will still clamp on older models)
-        if config.effort in ("xhigh", "max"):
-            max_tokens = max(max_tokens, ANTHROPIC_HIGH_EFFORT_MAX_TOKENS)
-
-        # apply caps after bumping for reasoning
-        if self.is_claude_frontier() and self.is_claude_4_opus():
-            # Opus 4.6+ (and future 4.x minor opus versions)
-            max_tokens = min(max_tokens, 128000)
-        elif self.is_claude_5() or (self.is_claude_latest() and not self.is_claude_4()):
-            # Claude 5+ and future major versions: assume opus-class limits
-            max_tokens = min(max_tokens, 128000)
-        elif self.is_claude_4_5() or self.is_claude_frontier():
-            # All other 4.5 / 4.6+ non-opus models (incl. future 4.x minor versions)
-            max_tokens = min(max_tokens, 64000)
-        elif self.is_claude_4_opus():
-            max_tokens = min(max_tokens, 32000)
-        elif self.is_claude_3_7():
-            max_tokens = min(max_tokens, 128000)
-        else:
-            max_tokens = min(max_tokens, 64000)
-
-        return max_tokens
+                thinking_tokens = self.bridged_reasoning_tokens(config)
+        return anthropic_max_tokens_for_config(
+            self.model_family(),
+            thinking_effort=thinking_effort,
+            thinking_tokens=thinking_tokens,
+            effort=config.effort,
+        )
 
     def is_using_thinking(self, config: GenerateConfig) -> bool:
         return self.is_thinking_model() and (
@@ -1847,16 +1822,16 @@ class AnthropicAPI(ModelAPI):
         return not self.is_claude_3() and not self.is_claude_3_5()
 
     def is_claude_3(self) -> bool:
-        return re.search(r"claude-3-[a-zA-Z]", self.model_family()) is not None
+        return is_claude_3_model(self.model_family())
 
     def is_claude_3_5(self) -> bool:
-        return "claude-3-5-" in self.model_family()
+        return is_claude_3_5_model(self.model_family())
 
     def is_claude_3_7(self) -> bool:
-        return "claude-3-7-" in self.model_family()
+        return is_claude_3_7_model(self.model_family())
 
     def is_claude_4(self) -> bool:
-        return re.search(r"claude-[a-zA-Z]+-4", self.model_family()) is not None
+        return is_claude_4_model(self.model_family())
 
     def is_claude_4_0(self) -> bool:
         return is_claude_4_0_model(self.model_family())
@@ -1877,7 +1852,7 @@ class AnthropicAPI(ModelAPI):
         return self._is_claude_4_x(8)
 
     def is_claude_5(self) -> bool:
-        return _is_claude_5(self.model_family())
+        return is_claude_5_model(self.model_family())
 
     def is_claude_4_opus(self) -> bool:
         return self.is_claude_4() and "opus" in self.model_family()
@@ -1971,45 +1946,17 @@ class AnthropicAPI(ModelAPI):
         ) and self.computer_toolset_available()
 
     def _is_claude_4_x(self, x: int) -> bool:
-        return (
-            re.search(r"claude-[a-zA-Z]+-4-" + str(x), self.model_family()) is not None
-        )
+        return is_claude_4_x_model(self.model_family(), x)
 
     # attempt to not require an inspect package update for new models
     # (assume that all capabilities of claude 4.6 are available in
     # future model versions)
     def is_claude_latest(self) -> bool:
-        # future minor version
-        if self.is_claude_4() and not (
-            self.is_claude_4_0()
-            or self.is_claude_4_1()
-            or self.is_claude_4_5()
-            or self.is_claude_4_6()
-            or self.is_claude_4_7()
-            or self.is_claude_4_8()
-        ):
-            return True
-        # future major version (newer than Claude 5, which is a known version)
-        elif (
-            not self.is_claude_3()
-            and not self.is_claude_3_5()
-            and not self.is_claude_3_7()
-            and not self.is_claude_4()
-            and not self.is_claude_5()
-        ):
-            return True
-        else:
-            return False
+        return is_claude_latest_model(self.model_family())
 
     # many feature are 4.6+ which we call "frontier"
     def is_claude_frontier(self) -> bool:
-        return (
-            self.is_claude_4_6()
-            or self.is_claude_4_7()
-            or self.is_claude_4_8()
-            or self.is_claude_5()
-            or self.is_claude_latest()
-        )
+        return is_claude_frontier_model(self.model_family())
 
     # some features (e.g. xhigh effort) require 4.7 or any future minor version
     def is_claude_4_7_or_later(self) -> bool:
@@ -2838,19 +2785,6 @@ def _messages_contain_compaction(messages: list[ChatMessage]) -> bool:
     return False
 
 
-def _is_claude_5(model_name: str) -> bool:
-    """Check if a model name is a Claude 5 model.
-
-    Claude 5 model names carry no tier word (e.g. claude-fable-5,
-    claude-mythos-5); match any claude-<name>-5. This deliberately also matches
-    point-release, tier-named, and new-codename variants (claude-fable-5-1,
-    claude-opus-5, claude-saga-5) so they are treated as known Claude 5 models
-    without requiring a package update. Existing names with a digit before the
-    trailing -5 (claude-haiku-4-5, claude-3-5-*) do not match.
-    """
-    return re.search(r"claude-[a-zA-Z]+-5", model_name) is not None
-
-
 def _supports_web_search(model_name: str) -> bool:
     """Check if the model supports Anthropic's native web search tool."""
     # https://docs.anthropic.com/en/docs/agents-and-tools/tool-use/web-search-tool#supported-models
@@ -2872,7 +2806,7 @@ def _supports_code_interpreter(model_name: str) -> bool:
             "claude-3-7-sonnet",
             "claude-3-5-haiku-latest",
         )
-    ) or _is_claude_5(model_name)
+    ) or is_claude_5_model(model_name)
 
 
 def _supports_memory(model_name: str) -> bool:
@@ -2880,7 +2814,7 @@ def _supports_memory(model_name: str) -> bool:
     # https://docs.claude.com/en/docs/agents-and-tools/tool-use/memory-tool
     return model_name.startswith(
         ("claude-sonnet-4", "claude-opus-4", "claude-haiku-4")
-    ) or _is_claude_5(model_name)
+    ) or is_claude_5_model(model_name)
 
 
 _WEB_SEARCH_TOOL_TYPES = ("web_search_20250305", "web_search_20260209")
